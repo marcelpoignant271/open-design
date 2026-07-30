@@ -161,6 +161,54 @@ describe('packaged child Vite+ environment forwarding', () => {
     expect(env.RANDOM_INTERNAL_FLAG).toBeUndefined();
   });
 
+  it('forwards Windows user and system roots without broadening the arbitrary env boundary', () => {
+    const env = resolvePackagedChildBaseEnv(
+      {
+        APPDATA: 'C:\\Users\\tester\\AppData\\Roaming',
+        ComSpec: 'C:\\Windows\\System32\\cmd.exe',
+        LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local',
+        RANDOM_INTERNAL_FLAG: 'drop-me',
+        SystemRoot: 'C:\\Windows',
+        TEMP: 'C:\\Users\\tester\\AppData\\Local\\Temp',
+        USERPROFILE: 'C:\\Users\\tester',
+        windir: 'C:\\Windows',
+      },
+      false,
+      {},
+      false,
+      'win32',
+    );
+
+    expect(env).toMatchObject({
+      APPDATA: 'C:\\Users\\tester\\AppData\\Roaming',
+      ComSpec: 'C:\\Windows\\System32\\cmd.exe',
+      LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local',
+      SystemRoot: 'C:\\Windows',
+      TEMP: 'C:\\Users\\tester\\AppData\\Local\\Temp',
+      USERPROFILE: 'C:\\Users\\tester',
+      windir: 'C:\\Windows',
+    });
+    expect(env.RANDOM_INTERNAL_FLAG).toBeUndefined();
+  });
+
+  it('does not forward Windows-only roots into non-Windows packaged children', () => {
+    const env = resolvePackagedChildBaseEnv(
+      {
+        HOME: '/Users/tester',
+        SystemRoot: 'C:\\Windows',
+        USERPROFILE: 'C:\\Users\\tester',
+      },
+      false,
+      {},
+      false,
+      'darwin',
+    );
+
+    expect(env.HOME).toBe('/Users/tester');
+    expect(env.SystemRoot).toBeUndefined();
+    expect(env.USERPROFILE).toBeUndefined();
+  });
+
   it('forwards standard Node proxy variables to packaged sidecars', () => {
     const env = resolvePackagedChildBaseEnv({
       ALL_PROXY: 'socks5://127.0.0.1:1080',
