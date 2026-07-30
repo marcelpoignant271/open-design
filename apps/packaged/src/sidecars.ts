@@ -61,28 +61,6 @@ const PACKAGED_CHILD_ENV_ALLOWLIST = [
   "no_proxy",
 ] as const;
 
-// Windows child processes need these OS-owned identity and filesystem roots
-// to initialize the user profile, .NET, and built-in tools such as
-// Windows PowerShell correctly. Keep this list path/identity-only: provider
-// credentials and arbitrary inherited flags still stay behind the existing
-// packaged-child boundary.
-const PACKAGED_WINDOWS_CHILD_ENV_ALLOWLIST = [
-  "APPDATA",
-  "COMSPEC",
-  "HOMEDRIVE",
-  "HOMEPATH",
-  "LOCALAPPDATA",
-  "PATHEXT",
-  "SYSTEMDRIVE",
-  "SYSTEMROOT",
-  "TEMP",
-  "TMP",
-  "USERDOMAIN",
-  "USERNAME",
-  "USERPROFILE",
-  "WINDIR",
-] as const;
-
 // The daemon owns the historical-outer compatibility handoff. Preserve the
 // updater controls it needs to launch the replacement payload desktop with the
 // same feed/test policy as the outer process, without broadening the packaged
@@ -107,20 +85,10 @@ const PACKAGED_DESKTOP_HANDOFF_ENV_KEYS = [
   "OD_UPDATE_PLATFORM",
 ] as const;
 
-function shouldForwardPackagedChildEnv(
-  key: string,
-  includeProviderSecrets = false,
-  platform: NodeJS.Platform = process.platform,
-): boolean {
+function shouldForwardPackagedChildEnv(key: string, includeProviderSecrets = false): boolean {
   return (
     PACKAGED_CHILD_ENV_ALLOWLIST.includes(
       key as (typeof PACKAGED_CHILD_ENV_ALLOWLIST)[number],
-    ) ||
-    (
-      platform === "win32"
-      && PACKAGED_WINDOWS_CHILD_ENV_ALLOWLIST.includes(
-        key.toUpperCase() as (typeof PACKAGED_WINDOWS_CHILD_ENV_ALLOWLIST)[number],
-      )
     ) ||
     (includeProviderSecrets && (key.endsWith("_API_KEY") || key.endsWith("_TOKEN")))
   );
@@ -419,21 +387,16 @@ export function resolvePackagedChildBaseEnv(
   includeProviderSecrets = false,
   systemProxyEnv: NodeJS.ProcessEnv = resolveSystemProxyEnv(),
   includeSystemProxyEnv = true,
-  platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
   const forwardedEnv: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(env)) {
-    if (
-      value != null
-      && value.length > 0
-      && shouldForwardPackagedChildEnv(key, includeProviderSecrets, platform)
-    ) {
+    if (value != null && value.length > 0 && shouldForwardPackagedChildEnv(key, includeProviderSecrets)) {
       forwardedEnv[key] = value;
     }
   }
   return includeSystemProxyEnv
-    ? mergeProxyAwareEnv(platform, systemProxyEnv, forwardedEnv)
-    : mergeProxyAwareEnv(platform, forwardedEnv);
+    ? mergeProxyAwareEnv(process.platform, systemProxyEnv, forwardedEnv)
+    : mergeProxyAwareEnv(process.platform, forwardedEnv);
 }
 
 function createPackagedDaemonManagedPathEnv(

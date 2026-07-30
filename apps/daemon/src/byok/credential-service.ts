@@ -443,7 +443,12 @@ function Write-OpenDesignDpapiDiagnostic([string]$stage) {
   )
 }
 Write-OpenDesignDpapiDiagnostic 'script-start'
-Add-Type -AssemblyName System.Security
+[void][System.Reflection.Assembly]::LoadFrom(
+  [System.IO.Path]::Combine(
+    [System.Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory(),
+    'System.Security.dll'
+  )
+)
 Write-OpenDesignDpapiDiagnostic 'system-security-loaded'
 $operation = $env:OD_BYOK_DPAPI_OPERATION
 $secretPath = $env:OD_BYOK_DPAPI_PATH
