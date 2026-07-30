@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createRequire } from "node:module";
 import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -432,28 +433,36 @@ describe("tools-pack launcher payload archives", () => {
 
   it.skipIf(process.platform !== "win32")("temporarily diagnoses the daemon Windows DPAPI credential stages", async () => {
     const workspaceRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-    const pnpm = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
-    const { stdout, stderr } = await execFileAsync(
-      pnpm,
-      [
-        "--filter",
-        "@open-design/daemon",
-        "exec",
-        "vitest",
-        "run",
-        "-c",
-        "vitest.config.ts",
-        "tests/byok/credential-service.windows.diagnostic.test.ts",
-        "--reporter",
-        "verbose",
-      ],
-      {
-        cwd: workspaceRoot,
-        timeout: 120_000,
-        windowsHide: true,
-      },
+    const require = createRequire(import.meta.url);
+    const vitestEntrypoint = join(
+      dirname(require.resolve("vitest/package.json")),
+      "vitest.mjs",
     );
-    process.stdout.write(stdout);
-    process.stderr.write(stderr);
-  }, 130_000);
+    try {
+      const { stdout, stderr } = await execFileAsync(
+        process.execPath,
+        [
+          vitestEntrypoint,
+          "run",
+          "-c",
+          "vitest.config.ts",
+          "tests/byok/credential-service.windows.diagnostic.test.ts",
+          "--reporter",
+          "verbose",
+        ],
+        {
+          cwd: join(workspaceRoot, "apps", "daemon"),
+          timeout: 45_000,
+          windowsHide: true,
+        },
+      );
+      process.stdout.write(stdout);
+      process.stderr.write(stderr);
+    } catch (error) {
+      const output = error as Error & { stdout?: string; stderr?: string };
+      if (output.stdout) process.stdout.write(output.stdout);
+      if (output.stderr) process.stderr.write(output.stderr);
+      throw error;
+    }
+  }, 55_000);
 });
