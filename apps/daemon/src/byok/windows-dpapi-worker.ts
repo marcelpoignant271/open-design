@@ -46,8 +46,6 @@ using namespace System.Text
 $ErrorActionPreference = 'Stop'
 function R([hashtable]$b) { $writer.WriteLine(($b | ConvertTo-Json -Compress)) }
 function D([string]$v) { [Encoding]::UTF8.GetString([Convert]::FromBase64String($v)) }
-function P([byte[]]$v) { [System.Security.Cryptography.ProtectedData]::Protect($v, $null, $scope) }
-function U([byte[]]$v) { [System.Security.Cryptography.ProtectedData]::Unprotect($v, $null, $scope) }
 
 $pipe = [NamedPipeClientStream]::new('.', $env:OD_BYOK_DPAPI_PIPE_NAME, [PipeDirection]::InOut, [PipeOptions]::None)
 $pipe.Connect()
@@ -63,6 +61,8 @@ try {
     )
   )
   $scope = [System.Security.Cryptography.DataProtectionScope]::CurrentUser
+  function P([byte[]]$v) { [System.Security.Cryptography.ProtectedData]::Protect($v, $null, $scope) }
+  function U([byte[]]$v) { [System.Security.Cryptography.ProtectedData]::Unprotect($v, $null, $scope) }
   $probe = [Encoding]::UTF8.GetBytes('open-design-dpapi-probe')
   if ([Encoding]::UTF8.GetString((U (P $probe))) -ne 'open-design-dpapi-probe') {
     throw 'DPAPI probe failed'
