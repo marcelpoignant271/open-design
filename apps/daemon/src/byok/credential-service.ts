@@ -439,7 +439,7 @@ class LinuxSecretServiceBackend implements ByokSecretBackend {
 class WindowsDpapiBackend implements ByokSecretBackend {
   readonly kind = 'windows-dpapi';
   private availability: Promise<boolean> | null = null;
-  private worker: WindowsDpapiWorker | null = null;
+  private worker: Promise<WindowsDpapiWorker> | null = null;
 
   constructor(private readonly secretsDir: string) {}
 
@@ -451,7 +451,7 @@ class WindowsDpapiBackend implements ByokSecretBackend {
   private async probeAvailability() {
     if (!(await commandAvailable('powershell.exe'))) return false;
     try {
-      await this.getWorker().ready();
+      await (await this.getWorker()).ready();
       return true;
     } catch {
       return false;
@@ -460,7 +460,7 @@ class WindowsDpapiBackend implements ByokSecretBackend {
 
   async set(profileId: string, secret: string) {
     assertProfileId(profileId);
-    await this.getWorker().run(
+    await (await this.getWorker()).run(
       'set',
       path.join(this.secretsDir, `${profileId}.bin`),
       secret,
@@ -469,7 +469,7 @@ class WindowsDpapiBackend implements ByokSecretBackend {
 
   async get(profileId: string) {
     assertProfileId(profileId);
-    const result = await this.getWorker().run(
+    const result = await (await this.getWorker()).run(
       'get',
       path.join(this.secretsDir, `${profileId}.bin`),
     );
@@ -478,14 +478,14 @@ class WindowsDpapiBackend implements ByokSecretBackend {
 
   async delete(profileId: string) {
     assertProfileId(profileId);
-    return (await this.getWorker().run(
+    return (await (await this.getWorker()).run(
       'delete',
       path.join(this.secretsDir, `${profileId}.bin`),
     )).found;
   }
 
-  private getWorker(): WindowsDpapiWorker {
-    this.worker ??= new WindowsDpapiWorker();
+  private getWorker(): Promise<WindowsDpapiWorker> {
+    this.worker ??= WindowsDpapiWorker.create();
     return this.worker;
   }
 }

@@ -1,5 +1,8 @@
 import type { ChildProcessWithoutNullStreams, SpawnOptionsWithoutStdio } from 'node:child_process';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import type { Server, Socket } from 'node:net';
+import { createServer } from 'node:net';
 
 const MAX_WORKER_LINE_BYTES = 64 * 1024;
 
@@ -35,24 +38,39 @@ type SpawnWindowsDpapiWorker = (
 
 const WINDOWS_DPAPI_WORKER_SCRIPT = `
 $ErrorActionPreference = 'Stop'
-function Write-OpenDesignDpapiDiagnostic([string]$stage) {
-  [Console]::Error.WriteLine(
-    "OPEN_DESIGN_DPAPI_DIAGNOSTIC $stage $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())"
-  )
-}
 function Write-OpenDesignDpapiResponse([hashtable]$response) {
-  [Console]::Out.WriteLine(($response | ConvertTo-Json -Compress))
+  $writer.WriteLine(($response | ConvertTo-Json -Compress))
 }
 
+$pipe = New-Object System.IO.Pipes.NamedPipeClientStream(
+  '.',
+  $env:OD_BYOK_DPAPI_PIPE_NAME,
+  [System.IO.Pipes.PipeDirection]::InOut,
+  [System.IO.Pipes.PipeOptions]::None
+)
+$pipe.Connect()
+$reader = New-Object System.IO.StreamReader(
+  $pipe,
+  [System.Text.Encoding]::UTF8,
+  $false,
+  1024,
+  $true
+)
+$writer = New-Object System.IO.StreamWriter(
+  $pipe,
+  (New-Object System.Text.UTF8Encoding($false)),
+  1024,
+  $true
+)
+$writer.AutoFlush = $true
+
 try {
-  Write-OpenDesignDpapiDiagnostic 'worker-start'
   [void][System.Reflection.Assembly]::LoadFrom(
     [System.IO.Path]::Combine(
       [System.Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory(),
       'System.Security.dll'
     )
   )
-  Write-OpenDesignDpapiDiagnostic 'system-security-loaded'
   $probePlain = [System.Text.Encoding]::UTF8.GetBytes('open-design-dpapi-probe')
   $probeCipher = [System.Security.Cryptography.ProtectedData]::Protect(
     $probePlain,
@@ -73,7 +91,7 @@ try {
   exit 1
 }
 
-while (($line = [Console]::In.ReadLine()) -ne $null) {
+while (($line = $reader.ReadLine()) -ne $null) {
   $requestId = ''
   try {
     $request = $line | ConvertFrom-Json
@@ -122,12 +140,11 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         $null,
         [System.Security.Cryptography.DataProtectionScope]::CurrentUser
       )
-      $value = [System.Convert]::ToBase64String($plain)
       Write-OpenDesignDpapiResponse @{
         id = $requestId
         ok = $true
         found = $true
-        value = $value
+        value = [System.Convert]::ToBase64String($plain)
       }
       continue
     }
@@ -155,11 +172,10 @@ const WINDOWS_DPAPI_WORKER_ENCODED_SCRIPT = Buffer.from(
 ).toString('base64');
 
 export class WindowsDpapiWorker {
-  private readonly child: ChildProcessWithoutNullStreams;
   private readonly readyPromise: Promise<void>;
   private resolveReady: (() => void) | null = null;
   private rejectReady: ((error: Error) => void) | null = null;
-  private stdoutBuffer = '';
+  private inputBuffer = '';
   private nextRequestId = 0;
   private operationQueue: Promise<void> = Promise.resolve();
   private pending: {
@@ -169,12 +185,31 @@ export class WindowsDpapiWorker {
   } | null = null;
   private closed = false;
 
-  constructor(spawnWorker: SpawnWindowsDpapiWorker = spawn) {
+  private constructor(
+    private readonly child: ChildProcessWithoutNullStreams,
+    private readonly pipe: Socket,
+  ) {
     this.readyPromise = new Promise<void>((resolve, reject) => {
       this.resolveReady = resolve;
       this.rejectReady = reject;
     });
-    this.child = spawnWorker(
+    this.pipe.on('data', (chunk: Buffer) => this.acceptInput(chunk));
+    this.pipe.on('error', () => this.fail());
+    this.pipe.on('close', () => this.fail());
+    this.child.stdout.resume();
+    this.child.stderr.resume();
+    this.child.on('error', () => this.fail());
+    this.child.on('close', () => this.fail());
+  }
+
+  static async create(
+    spawnWorker: SpawnWindowsDpapiWorker = spawn,
+  ): Promise<WindowsDpapiWorker> {
+    const pipeName = `open-design-dpapi-${process.pid}-${randomUUID()}`;
+    const server = createServer();
+    await listen(server, `\\\\.\\pipe\\${pipeName}`);
+    const connection = waitForConnection(server);
+    const child = spawnWorker(
       'powershell.exe',
       [
         '-NoLogo',
@@ -186,15 +221,27 @@ export class WindowsDpapiWorker {
         WINDOWS_DPAPI_WORKER_ENCODED_SCRIPT,
       ],
       {
-        env: process.env,
+        env: {
+          ...process.env,
+          OD_BYOK_DPAPI_PIPE_NAME: pipeName,
+        },
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
       },
     );
-    this.child.stdout.on('data', (chunk: Buffer) => this.acceptStdout(chunk));
-    this.child.stderr.resume();
-    this.child.on('error', () => this.fail());
-    this.child.on('close', () => this.fail());
+    child.stdin.end();
+    try {
+      const pipe = await Promise.race([
+        connection,
+        childFailure(child),
+      ]);
+      server.close();
+      return new WindowsDpapiWorker(child, pipe);
+    } catch (error) {
+      server.close();
+      if (!child.killed) child.kill();
+      throw error;
+    }
   }
 
   ready(): Promise<void> {
@@ -235,7 +282,7 @@ export class WindowsDpapiWorker {
     };
     const response = await new Promise<WindowsDpapiWorkerResponse>((resolve, reject) => {
       this.pending = { id, reject, resolve };
-      this.child.stdin.write(`${JSON.stringify(request)}\n`, 'utf8', (error) => {
+      this.pipe.write(`${JSON.stringify(request)}\n`, 'utf8', (error) => {
         if (error) this.fail();
       });
     });
@@ -254,20 +301,20 @@ export class WindowsDpapiWorker {
     };
   }
 
-  private acceptStdout(chunk: Buffer): void {
+  private acceptInput(chunk: Buffer): void {
     if (this.closed) return;
-    this.stdoutBuffer += chunk.toString('utf8');
-    if (Buffer.byteLength(this.stdoutBuffer, 'utf8') > MAX_WORKER_LINE_BYTES) {
+    this.inputBuffer += chunk.toString('utf8');
+    if (Buffer.byteLength(this.inputBuffer, 'utf8') > MAX_WORKER_LINE_BYTES) {
       this.fail();
       return;
     }
-    let newlineIndex = this.stdoutBuffer.indexOf('\n');
+    let newlineIndex = this.inputBuffer.indexOf('\n');
     while (newlineIndex >= 0) {
-      const line = this.stdoutBuffer.slice(0, newlineIndex).trim();
-      this.stdoutBuffer = this.stdoutBuffer.slice(newlineIndex + 1);
+      const line = this.inputBuffer.slice(0, newlineIndex).trim();
+      this.inputBuffer = this.inputBuffer.slice(newlineIndex + 1);
       if (line) this.acceptLine(line);
       if (this.closed) return;
-      newlineIndex = this.stdoutBuffer.indexOf('\n');
+      newlineIndex = this.inputBuffer.indexOf('\n');
     }
   }
 
@@ -307,8 +354,34 @@ export class WindowsDpapiWorker {
     this.rejectReady = null;
     this.pending?.reject(error);
     this.pending = null;
+    this.pipe.destroy();
     if (!this.child.killed) this.child.kill();
   }
+}
+
+function listen(server: Server, path: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onError = (error: Error) => reject(error);
+    server.once('error', onError);
+    server.listen(path, () => {
+      server.off('error', onError);
+      resolve();
+    });
+  });
+}
+
+function waitForConnection(server: Server): Promise<Socket> {
+  return new Promise((resolve, reject) => {
+    server.once('connection', resolve);
+    server.once('error', reject);
+  });
+}
+
+function childFailure(child: ChildProcessWithoutNullStreams): Promise<never> {
+  return new Promise((_, reject) => {
+    child.once('error', () => reject(secureCredentialCommandError()));
+    child.once('close', () => reject(secureCredentialCommandError()));
+  });
 }
 
 function secureCredentialCommandError(): Error {
