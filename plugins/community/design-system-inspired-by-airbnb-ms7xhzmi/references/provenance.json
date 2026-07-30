@@ -1,0 +1,19 @@
+{
+  "candidateId": "0c048071-5eba-4161-92df-803599f68b19",
+  "projectId": "brand-design-system-inspired-by-airbnb-b62e4c",
+  "runId": "71b83895-653e-437a-9fff-0cd82246c2c3",
+  "conversationId": "f73ab4ec-fbc3-4ea4-b7a5-4c3c7971cbf9",
+  "provenance": {
+    "summary": "Detected from context/input-DESIGN.md after a successful run.",
+    "detectedAt": 1785440673103
+  },
+  "sourceRefs": [
+    {
+      "kind": "file",
+      "value": "context/input-DESIGN.md",
+      "label": "context/input-DESIGN.md",
+      "size": 29510,
+      "copied": true
+    }
+  ]
+}
