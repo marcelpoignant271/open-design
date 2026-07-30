@@ -35,6 +35,21 @@ import type { WinBuiltAppManifest, WinPaths } from "../src/win/types.js";
 
 const execFileAsync = promisify(execFile);
 
+const packagedWindowsHealthExpression = `
+  (async () => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4000);
+    try {
+      const response = await fetch('/api/health', { signal: controller.signal });
+      return { status: response.status };
+    } catch {
+      return { status: 0 };
+    } finally {
+      clearTimeout(timeout);
+    }
+  })()
+`;
+
 const packagedWindowsDpapiDiagnosticExpression = `
   (async () => {
     const profileId = 'byok-packaged-diag-' + Date.now().toString(36);
@@ -556,6 +571,21 @@ describe("tools-pack launcher payload archives", () => {
       await packWin(config);
       console.info("[windows-dpapi-packaged-diagnostic] build:success");
       await startPackedWinApp(config);
+      let ready = false;
+      for (let attempt = 0; attempt < 30; attempt += 1) {
+        const readiness = await inspectPackedWinApp(config, {
+          expr: packagedWindowsHealthExpression,
+        });
+        if (
+          readiness.eval?.ok === true
+          && (readiness.eval.value as { status?: unknown } | undefined)?.status === 200
+        ) {
+          ready = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      expect(ready).toBe(true);
       const inspect = await inspectPackedWinApp(config, {
         expr: packagedWindowsDpapiDiagnosticExpression,
       });
