@@ -436,12 +436,22 @@ class LinuxSecretServiceBackend implements ByokSecretBackend {
   }
 }
 
-class WindowsDpapiBackend implements ByokSecretBackend {
+type WindowsDpapiWorkerClient = Pick<WindowsDpapiWorker, 'ready' | 'run'>;
+
+export type WindowsDpapiBackendOptions = {
+  commandAvailable?: (command: string) => Promise<boolean>;
+  createWorker?: () => Promise<WindowsDpapiWorkerClient>;
+};
+
+export class WindowsDpapiBackend implements ByokSecretBackend {
   readonly kind = 'windows-dpapi';
   private availability: Promise<boolean> | null = null;
-  private worker: Promise<WindowsDpapiWorker> | null = null;
+  private worker: Promise<WindowsDpapiWorkerClient> | null = null;
 
-  constructor(private readonly secretsDir: string) {}
+  constructor(
+    private readonly secretsDir: string,
+    private readonly options: WindowsDpapiBackendOptions = {},
+  ) {}
 
   async available() {
     this.availability ??= this.probeAvailability();
@@ -449,7 +459,9 @@ class WindowsDpapiBackend implements ByokSecretBackend {
   }
 
   private async probeAvailability() {
-    if (!(await commandAvailable('powershell.exe'))) return false;
+    if (!(await (this.options.commandAvailable ?? commandAvailable)('powershell.exe'))) {
+      return false;
+    }
     try {
       await (await this.getWorker()).ready();
       return true;
@@ -484,8 +496,8 @@ class WindowsDpapiBackend implements ByokSecretBackend {
     )).found;
   }
 
-  private getWorker(): Promise<WindowsDpapiWorker> {
-    this.worker ??= WindowsDpapiWorker.create();
+  private getWorker(): Promise<WindowsDpapiWorkerClient> {
+    this.worker ??= this.options.createWorker?.() ?? WindowsDpapiWorker.create();
     return this.worker;
   }
 }

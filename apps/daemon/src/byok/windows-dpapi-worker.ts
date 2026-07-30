@@ -41,14 +41,13 @@ using namespace System
 using namespace System.IO
 using namespace System.IO.Pipes
 using namespace System.Runtime.InteropServices
-using namespace System.Security.Cryptography
 using namespace System.Text
 
 $ErrorActionPreference = 'Stop'
 function R([hashtable]$b) { $writer.WriteLine(($b | ConvertTo-Json -Compress)) }
 function D([string]$v) { [Encoding]::UTF8.GetString([Convert]::FromBase64String($v)) }
-function P([byte[]]$v) { [ProtectedData]::Protect($v, $null, [DataProtectionScope]::CurrentUser) }
-function U([byte[]]$v) { [ProtectedData]::Unprotect($v, $null, [DataProtectionScope]::CurrentUser) }
+function P([byte[]]$v) { [System.Security.Cryptography.ProtectedData]::Protect($v, $null, $scope) }
+function U([byte[]]$v) { [System.Security.Cryptography.ProtectedData]::Unprotect($v, $null, $scope) }
 
 $pipe = [NamedPipeClientStream]::new('.', $env:OD_BYOK_DPAPI_PIPE_NAME, [PipeDirection]::InOut, [PipeOptions]::None)
 $pipe.Connect()
@@ -63,6 +62,7 @@ try {
       'System.Security.dll'
     )
   )
+  $scope = [System.Security.Cryptography.DataProtectionScope]::CurrentUser
   $probe = [Encoding]::UTF8.GetBytes('open-design-dpapi-probe')
   if ([Encoding]::UTF8.GetString((U (P $probe))) -ne 'open-design-dpapi-probe') {
     throw 'DPAPI probe failed'
