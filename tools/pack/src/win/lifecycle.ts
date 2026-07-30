@@ -491,7 +491,7 @@ async function requestDesktopEval(
     return await requestJsonIpc<DesktopEvalResult>(
       ipc,
       { input: { expression }, type: SIDECAR_MESSAGES.EVAL },
-      { timeoutMs: 60_000 },
+      { timeoutMs: 5000 },
     );
   } catch (error) {
     return {

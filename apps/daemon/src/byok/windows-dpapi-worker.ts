@@ -6,6 +6,10 @@ import { createServer } from 'node:net';
 
 const MAX_WORKER_LINE_BYTES = 64 * 1024;
 
+// Keep one PowerShell process alive for the daemon lifetime. Packaged Windows
+// can spend tens of seconds scanning each new encoded PowerShell command, so a
+// process per probe/set/get/delete makes a single BYOK request exceed its IPC
+// timeout even though the DPAPI calls themselves finish in milliseconds.
 export type WindowsDpapiWorkerOperation = 'set' | 'get' | 'delete';
 
 export type WindowsDpapiWorkerResult = {
@@ -14,18 +18,18 @@ export type WindowsDpapiWorkerResult = {
 };
 
 type WindowsDpapiWorkerRequest = {
-  i: string;
-  o: WindowsDpapiWorkerOperation;
-  p: string;
-  s?: string;
+  id: string;
+  operation: WindowsDpapiWorkerOperation;
+  path: string;
+  secret?: string;
 };
 
 type WindowsDpapiWorkerResponse = {
-  f?: boolean;
-  i?: string;
-  o?: boolean;
-  t?: string;
-  v?: string;
+  found?: boolean;
+  id?: string;
+  ok?: boolean;
+  type?: string;
+  value?: string;
 };
 
 type SpawnWindowsDpapiWorker = (
@@ -37,98 +41,131 @@ type SpawnWindowsDpapiWorker = (
 ) => ChildProcessWithoutNullStreams;
 
 const WINDOWS_DPAPI_WORKER_SCRIPT = `
-using namespace System
-using namespace System.IO
-using namespace System.IO.Pipes
-using namespace System.Runtime.InteropServices
-using namespace System.Text
-
 $ErrorActionPreference = 'Stop'
-function R([hashtable]$b) { $writer.WriteLine(($b | ConvertTo-Json -Compress)) }
-function D([string]$v) { [Encoding]::UTF8.GetString([Convert]::FromBase64String($v)) }
+function Write-OpenDesignDpapiResponse([hashtable]$response) {
+  $writer.WriteLine(($response | ConvertTo-Json -Compress))
+}
 
-$pipe = [NamedPipeClientStream]::new('.', $env:OD_BYOK_DPAPI_PIPE_NAME, [PipeDirection]::InOut, [PipeOptions]::None)
+$pipe = New-Object System.IO.Pipes.NamedPipeClientStream(
+  '.',
+  $env:OD_BYOK_DPAPI_PIPE_NAME,
+  [System.IO.Pipes.PipeDirection]::InOut,
+  [System.IO.Pipes.PipeOptions]::None
+)
 $pipe.Connect()
-$reader = [StreamReader]::new($pipe, [Encoding]::UTF8, $false, 1024, $true)
-$writer = [StreamWriter]::new($pipe, [UTF8Encoding]::new($false), 1024, $true)
+$reader = New-Object System.IO.StreamReader(
+  $pipe,
+  [System.Text.Encoding]::UTF8,
+  $false,
+  1024,
+  $true
+)
+$writer = New-Object System.IO.StreamWriter(
+  $pipe,
+  (New-Object System.Text.UTF8Encoding($false)),
+  1024,
+  $true
+)
 $writer.AutoFlush = $true
 
 try {
   [void][System.Reflection.Assembly]::LoadFrom(
-    [Path]::Combine(
-      [RuntimeEnvironment]::GetRuntimeDirectory(),
+    [System.IO.Path]::Combine(
+      [System.Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory(),
       'System.Security.dll'
     )
   )
-  $scope = [System.Security.Cryptography.DataProtectionScope]::CurrentUser
-  function P([byte[]]$v) { [System.Security.Cryptography.ProtectedData]::Protect($v, $null, $scope) }
-  function U([byte[]]$v) { [System.Security.Cryptography.ProtectedData]::Unprotect($v, $null, $scope) }
-  $probe = [Encoding]::UTF8.GetBytes('open-design-dpapi-probe')
-  if ([Encoding]::UTF8.GetString((U (P $probe))) -ne 'open-design-dpapi-probe') {
+  $probePlain = [System.Text.Encoding]::UTF8.GetBytes('open-design-dpapi-probe')
+  $probeCipher = [System.Security.Cryptography.ProtectedData]::Protect(
+    $probePlain,
+    $null,
+    [System.Security.Cryptography.DataProtectionScope]::CurrentUser
+  )
+  $probeRoundTrip = [System.Security.Cryptography.ProtectedData]::Unprotect(
+    $probeCipher,
+    $null,
+    [System.Security.Cryptography.DataProtectionScope]::CurrentUser
+  )
+  if ([System.Text.Encoding]::UTF8.GetString($probeRoundTrip) -ne 'open-design-dpapi-probe') {
     throw 'DPAPI probe failed'
   }
-  R @{ t = 'ready'; o = $true }
+  Write-OpenDesignDpapiResponse @{ type = 'ready'; ok = $true }
 } catch {
-  R @{ t = 'ready'; o = $false }
+  Write-OpenDesignDpapiResponse @{ type = 'ready'; ok = $false }
   exit 1
 }
 
 while (($line = $reader.ReadLine()) -ne $null) {
-  $id = ''
+  $requestId = ''
   try {
-    $r = $line | ConvertFrom-Json
-    $id = [string]$r.i
-    $op = [string]$r.o
-    $secretPath = D ([string]$r.p)
+    $request = $line | ConvertFrom-Json
+    $requestId = [string]$request.id
+    $operation = [string]$request.operation
+    $secretPath = [System.Text.Encoding]::UTF8.GetString(
+      [System.Convert]::FromBase64String([string]$request.path)
+    )
 
-    if ($op -eq 'set') {
-      $secret = D ([string]$r.s)
+    if ($operation -eq 'set') {
+      $secret = [System.Text.Encoding]::UTF8.GetString(
+        [System.Convert]::FromBase64String([string]$request.secret)
+      )
       if ([string]::IsNullOrWhiteSpace($secret)) {
         throw 'Secret must not be empty'
       }
-      $cipher = P ([Encoding]::UTF8.GetBytes($secret))
-      [Directory]::CreateDirectory([Path]::GetDirectoryName($secretPath)) | Out-Null
+      $plain = [System.Text.Encoding]::UTF8.GetBytes($secret)
+      $cipher = [System.Security.Cryptography.ProtectedData]::Protect(
+        $plain,
+        $null,
+        [System.Security.Cryptography.DataProtectionScope]::CurrentUser
+      )
+      $directory = [System.IO.Path]::GetDirectoryName($secretPath)
+      [System.IO.Directory]::CreateDirectory($directory) | Out-Null
       $temporaryPath = "$secretPath.$([Guid]::NewGuid().ToString('N')).tmp"
       try {
-        [File]::WriteAllBytes($temporaryPath, $cipher)
+        [System.IO.File]::WriteAllBytes($temporaryPath, $cipher)
         Move-Item -LiteralPath $temporaryPath -Destination $secretPath -Force
       } finally {
         if (Test-Path -LiteralPath $temporaryPath) {
           Remove-Item -LiteralPath $temporaryPath -Force
         }
       }
-      R @{ i = $id; o = $true; f = $true }
+      Write-OpenDesignDpapiResponse @{ id = $requestId; ok = $true; found = $true }
       continue
     }
 
-    if ($op -eq 'get') {
+    if ($operation -eq 'get') {
       if (-not (Test-Path -LiteralPath $secretPath -PathType Leaf)) {
-        R @{ i = $id; o = $true; f = $false }
+        Write-OpenDesignDpapiResponse @{ id = $requestId; ok = $true; found = $false }
         continue
       }
-      $plain = U ([File]::ReadAllBytes($secretPath))
-      R @{
-        i = $id
-        o = $true
-        f = $true
-        v = [Convert]::ToBase64String($plain)
+      $cipher = [System.IO.File]::ReadAllBytes($secretPath)
+      $plain = [System.Security.Cryptography.ProtectedData]::Unprotect(
+        $cipher,
+        $null,
+        [System.Security.Cryptography.DataProtectionScope]::CurrentUser
+      )
+      Write-OpenDesignDpapiResponse @{
+        id = $requestId
+        ok = $true
+        found = $true
+        value = [System.Convert]::ToBase64String($plain)
       }
       continue
     }
 
-    if ($op -eq 'delete') {
+    if ($operation -eq 'delete') {
       if (-not (Test-Path -LiteralPath $secretPath -PathType Leaf)) {
-        R @{ i = $id; o = $true; f = $false }
+        Write-OpenDesignDpapiResponse @{ id = $requestId; ok = $true; found = $false }
         continue
       }
       Remove-Item -LiteralPath $secretPath -Force
-      R @{ i = $id; o = $true; f = $true }
+      Write-OpenDesignDpapiResponse @{ id = $requestId; ok = $true; found = $true }
       continue
     }
 
     throw 'Unsupported DPAPI operation'
   } catch {
-    R @{ i = $id; o = $false }
+    Write-OpenDesignDpapiResponse @{ id = $requestId; ok = $false }
   }
 }
 `;
@@ -196,6 +233,9 @@ export class WindowsDpapiWorker {
         windowsHide: true,
       },
     );
+    // The packaged process must not retain an open stdin stream. Requests use
+    // the random per-process local pipe below, keeping plaintext credentials
+    // out of argv, environment variables, and temporary files.
     child.stdin.end();
     try {
       const pipe = await Promise.race([
@@ -240,12 +280,12 @@ export class WindowsDpapiWorker {
     if (this.closed || this.pending) throw secureCredentialCommandError();
     const id = String(++this.nextRequestId);
     const request: WindowsDpapiWorkerRequest = {
-      i: id,
-      o: operation,
-      p: Buffer.from(secretPath, 'utf8').toString('base64'),
+      id,
+      operation,
+      path: Buffer.from(secretPath, 'utf8').toString('base64'),
       ...(secret === undefined
         ? {}
-        : { s: Buffer.from(secret, 'utf8').toString('base64') }),
+        : { secret: Buffer.from(secret, 'utf8').toString('base64') }),
     };
     const response = await new Promise<WindowsDpapiWorkerResponse>((resolve, reject) => {
       this.pending = { id, reject, resolve };
@@ -253,17 +293,17 @@ export class WindowsDpapiWorker {
         if (error) this.fail();
       });
     });
-    if (response.o !== true || response.i !== id) {
+    if (response.ok !== true || response.id !== id) {
       throw secureCredentialCommandError();
     }
-    if (operation === 'get' && response.f === true) {
-      if (typeof response.v !== 'string') throw secureCredentialCommandError();
-      const value = Buffer.from(response.v, 'base64');
+    if (operation === 'get' && response.found === true) {
+      if (typeof response.value !== 'string') throw secureCredentialCommandError();
+      const value = Buffer.from(response.value, 'base64');
       if (value.byteLength > MAX_WORKER_LINE_BYTES) throw secureCredentialCommandError();
       return { found: true, value: value.toString('utf8') };
     }
     return {
-      found: response.f === true,
+      found: response.found === true,
       value: null,
     };
   }
@@ -293,8 +333,8 @@ export class WindowsDpapiWorker {
       this.fail();
       return;
     }
-    if (response.t === 'ready') {
-      if (response.o === true && this.resolveReady) {
+    if (response.type === 'ready') {
+      if (response.ok === true && this.resolveReady) {
         this.resolveReady();
         this.resolveReady = null;
         this.rejectReady = null;
@@ -303,7 +343,7 @@ export class WindowsDpapiWorker {
       this.fail();
       return;
     }
-    if (!this.pending || response.i !== this.pending.id) {
+    if (!this.pending || response.id !== this.pending.id) {
       this.fail();
       return;
     }
