@@ -485,9 +485,7 @@ class WindowsDpapiBackend implements ByokSecretBackend {
   }
 
   private getWorker(): Promise<WindowsDpapiWorker> {
-    this.worker ??= WindowsDpapiWorker.create(
-      path.join(this.secretsDir, 'dpapi-worker.ps1'),
-    );
+    this.worker ??= WindowsDpapiWorker.create();
     return this.worker;
   }
 }

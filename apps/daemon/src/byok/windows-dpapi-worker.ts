@@ -1,10 +1,8 @@
 import type { ChildProcessWithoutNullStreams, SpawnOptionsWithoutStdio } from 'node:child_process';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
 import type { Server, Socket } from 'node:net';
 import { createServer } from 'node:net';
-import path from 'node:path';
 
 const MAX_WORKER_LINE_BYTES = 64 * 1024;
 
@@ -168,6 +166,11 @@ while (($line = $reader.ReadLine()) -ne $null) {
 }
 `;
 
+const WINDOWS_DPAPI_WORKER_ENCODED_SCRIPT = Buffer.from(
+  WINDOWS_DPAPI_WORKER_SCRIPT,
+  'utf16le',
+).toString('base64');
+
 export class WindowsDpapiWorker {
   private readonly readyPromise: Promise<void>;
   private resolveReady: (() => void) | null = null;
@@ -200,14 +203,8 @@ export class WindowsDpapiWorker {
   }
 
   static async create(
-    scriptPath: string,
     spawnWorker: SpawnWindowsDpapiWorker = spawn,
   ): Promise<WindowsDpapiWorker> {
-    await mkdir(path.dirname(scriptPath), { recursive: true, mode: 0o700 });
-    await writeFile(scriptPath, WINDOWS_DPAPI_WORKER_SCRIPT, {
-      encoding: 'utf8',
-      mode: 0o600,
-    });
     const pipeName = `open-design-dpapi-${process.pid}-${randomUUID()}`;
     const server = createServer();
     await listen(server, `\\\\.\\pipe\\${pipeName}`);
@@ -220,8 +217,8 @@ export class WindowsDpapiWorker {
         '-NonInteractive',
         '-ExecutionPolicy',
         'Bypass',
-        '-File',
-        scriptPath,
+        '-EncodedCommand',
+        WINDOWS_DPAPI_WORKER_ENCODED_SCRIPT,
       ],
       {
         env: {

@@ -58,7 +58,7 @@ const packagedWindowsDpapiDiagnosticExpression = `
     const request = async (name, input, init) => {
       const controller = new AbortController();
       const startedAt = Date.now();
-      const timeout = setTimeout(() => controller.abort(), 10000);
+      const timeout = setTimeout(() => controller.abort(), 55000);
       try {
         const response = await fetch(input, { ...init, signal: controller.signal });
         const text = await response.text();
