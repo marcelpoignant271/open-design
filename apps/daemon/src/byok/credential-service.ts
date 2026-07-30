@@ -621,6 +621,48 @@ async function runWindowsDpapiCommand(
       stdoutBytes += chunk.length;
       if (stdoutBytes <= MAX_SECRET_OUTPUT_BYTES) stdout.push(chunk);
     });
+    child.stdin.on('finish', () => {
+      console.info('[windows-dpapi-command-diagnostic] stdin-finish', {
+        durationMs: Date.now() - startedAt,
+        operation,
+        pid: child.pid ?? null,
+      });
+    });
+    child.stdin.on('close', () => {
+      console.info('[windows-dpapi-command-diagnostic] stdin-close', {
+        durationMs: Date.now() - startedAt,
+        operation,
+        pid: child.pid ?? null,
+      });
+    });
+    child.stdout.on('end', () => {
+      console.info('[windows-dpapi-command-diagnostic] stdout-end', {
+        durationMs: Date.now() - startedAt,
+        operation,
+        pid: child.pid ?? null,
+      });
+    });
+    child.stdout.on('close', () => {
+      console.info('[windows-dpapi-command-diagnostic] stdout-close', {
+        durationMs: Date.now() - startedAt,
+        operation,
+        pid: child.pid ?? null,
+      });
+    });
+    child.stderr.on('end', () => {
+      console.info('[windows-dpapi-command-diagnostic] stderr-end', {
+        durationMs: Date.now() - startedAt,
+        operation,
+        pid: child.pid ?? null,
+      });
+    });
+    child.stderr.on('close', () => {
+      console.info('[windows-dpapi-command-diagnostic] stderr-close', {
+        durationMs: Date.now() - startedAt,
+        operation,
+        pid: child.pid ?? null,
+      });
+    });
     child.stderr.resume();
     child.on('error', () => {
       console.info('[windows-dpapi-command-diagnostic] error', {
@@ -650,6 +692,14 @@ async function runWindowsDpapiCommand(
         return;
       }
       finish(new Error('Secure credential backend command failed.'));
+    });
+    child.on('exit', (code) => {
+      console.info('[windows-dpapi-command-diagnostic] exit', {
+        code,
+        durationMs: Date.now() - startedAt,
+        operation,
+        pid: child.pid ?? null,
+      });
     });
     if (secretInput === undefined) child.stdin.end();
     else child.stdin.end(secretInput);
