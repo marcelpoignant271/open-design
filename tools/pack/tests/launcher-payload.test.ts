@@ -540,7 +540,7 @@ describe("tools-pack launcher payload archives", () => {
   }, 55_000);
 
   it.skipIf(process.platform !== "win32")("temporarily diagnoses DPAPI through a non-publishing packaged runtime", async () => {
-    const root = await mkdtemp(join(tmpdir(), "od-tools-pack-win-dpapi-diagnostic-"));
+    const root = await mkdtemp(join(process.env.RUNNER_TEMP ?? tmpdir(), "od-tools-pack-win-dpapi-diagnostic-"));
     const config = resolveToolPackConfig("win", {
       appVersion: "0.0.0-diagnostic.1",
       cacheDir: join(root, "cache"),
