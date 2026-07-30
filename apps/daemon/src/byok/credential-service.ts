@@ -586,6 +586,7 @@ async function runWindowsDpapiCommand(
   allowNotFound = false,
 ): Promise<string | null> {
   return new Promise((resolve, reject) => {
+    const startedAt = Date.now();
     const child = spawn('powershell.exe', [
       '-NoLogo',
       '-NoProfile',
@@ -603,6 +604,10 @@ async function runWindowsDpapiCommand(
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
+    console.info('[windows-dpapi-command-diagnostic] start', {
+      operation,
+      pid: child.pid ?? null,
+    });
     const stdout: Buffer[] = [];
     let stdoutBytes = 0;
     let settled = false;
@@ -618,9 +623,20 @@ async function runWindowsDpapiCommand(
     });
     child.stderr.resume();
     child.on('error', () => {
+      console.info('[windows-dpapi-command-diagnostic] error', {
+        durationMs: Date.now() - startedAt,
+        operation,
+        pid: child.pid ?? null,
+      });
       finish(new Error('Secure credential backend command failed.'));
     });
     child.on('close', (code) => {
+      console.info('[windows-dpapi-command-diagnostic] close', {
+        code,
+        durationMs: Date.now() - startedAt,
+        operation,
+        pid: child.pid ?? null,
+      });
       if (stdoutBytes > MAX_SECRET_OUTPUT_BYTES) {
         finish(new Error('Secure credential backend command failed.'));
         return;
