@@ -437,7 +437,14 @@ class LinuxSecretServiceBackend implements ByokSecretBackend {
 
 const WINDOWS_DPAPI_SCRIPT = `
 $ErrorActionPreference = 'Stop'
+function Write-OpenDesignDpapiDiagnostic([string]$stage) {
+  [Console]::Error.WriteLine(
+    "OPEN_DESIGN_DPAPI_DIAGNOSTIC $stage $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())"
+  )
+}
+Write-OpenDesignDpapiDiagnostic 'script-start'
 Add-Type -AssemblyName System.Security
+Write-OpenDesignDpapiDiagnostic 'system-security-loaded'
 $operation = $env:OD_BYOK_DPAPI_OPERATION
 $secretPath = $env:OD_BYOK_DPAPI_PATH
 
@@ -445,16 +452,19 @@ try {
   switch ($operation) {
     'probe' {
       $plain = [System.Text.Encoding]::UTF8.GetBytes('open-design-dpapi-probe')
+      Write-OpenDesignDpapiDiagnostic 'probe-protect-start'
       $cipher = [System.Security.Cryptography.ProtectedData]::Protect(
         $plain,
         $null,
         [System.Security.Cryptography.DataProtectionScope]::CurrentUser
       )
+      Write-OpenDesignDpapiDiagnostic 'probe-protect-end'
       $roundTrip = [System.Security.Cryptography.ProtectedData]::Unprotect(
         $cipher,
         $null,
         [System.Security.Cryptography.DataProtectionScope]::CurrentUser
       )
+      Write-OpenDesignDpapiDiagnostic 'probe-unprotect-end'
       if ([System.Text.Encoding]::UTF8.GetString($roundTrip) -ne 'open-design-dpapi-probe') {
         throw 'DPAPI probe failed'
       }
@@ -609,6 +619,7 @@ async function runWindowsDpapiCommand(
       pid: child.pid ?? null,
     });
     const stdout: Buffer[] = [];
+    let diagnosticStderr = '';
     let stdoutBytes = 0;
     let settled = false;
     const finish = (error: Error | null, output?: string | null) => {
@@ -649,8 +660,17 @@ async function runWindowsDpapiCommand(
         pid: child.pid ?? null,
       });
     });
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (diagnosticStderr.length < 8_192) {
+        diagnosticStderr += chunk.toString('utf8');
+      }
+    });
     child.stderr.on('end', () => {
       console.info('[windows-dpapi-command-diagnostic] stderr-end', {
+        diagnostic: diagnosticStderr
+          .split(/\r?\n/u)
+          .filter((line) => line.startsWith('OPEN_DESIGN_DPAPI_DIAGNOSTIC '))
+          .join('\n'),
         durationMs: Date.now() - startedAt,
         operation,
         pid: child.pid ?? null,
