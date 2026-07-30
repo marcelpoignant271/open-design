@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
 import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 
 import { LAUNCHER_SCHEMA_VERSION } from "@open-design/launcher-proto";
 import { describe, expect, it } from "vitest";
@@ -428,4 +429,31 @@ describe("tools-pack launcher payload archives", () => {
       await rm(root, { force: true, recursive: true });
     }
   });
+
+  it.skipIf(process.platform !== "win32")("temporarily diagnoses the daemon Windows DPAPI credential stages", async () => {
+    const workspaceRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+    const pnpm = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
+    const { stdout, stderr } = await execFileAsync(
+      pnpm,
+      [
+        "--filter",
+        "@open-design/daemon",
+        "exec",
+        "vitest",
+        "run",
+        "-c",
+        "vitest.config.ts",
+        "tests/byok/credential-service.windows.diagnostic.test.ts",
+        "--reporter",
+        "verbose",
+      ],
+      {
+        cwd: workspaceRoot,
+        timeout: 120_000,
+        windowsHide: true,
+      },
+    );
+    process.stdout.write(stdout);
+    process.stderr.write(stderr);
+  }, 130_000);
 });
