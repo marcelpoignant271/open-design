@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { LAUNCHER_SCHEMA_VERSION } from "@open-design/launcher-proto";
 import { describe, expect, it } from "vitest";
 
-import type { ToolPackConfig, ToolPackPlatform } from "../src/config.js";
+import { resolveToolPackConfig, type ToolPackConfig, type ToolPackPlatform } from "../src/config.js";
 import { ToolPackCache } from "../src/cache.js";
 import { resolveMacInstallIdentity } from "../src/mac/identity.js";
 import {
@@ -23,9 +23,82 @@ import {
   buildWinLauncherPayloadManifest,
   validateWinLauncherPayloadArchive,
 } from "../src/win/payload.js";
+import {
+  cleanupPackedWinNamespace,
+  inspectPackedWinApp,
+  packWin,
+  readPackedWinLogs,
+  startPackedWinApp,
+  stopPackedWinApp,
+} from "../src/win/index.js";
 import type { WinBuiltAppManifest, WinPaths } from "../src/win/types.js";
 
 const execFileAsync = promisify(execFile);
+
+const packagedWindowsDpapiDiagnosticExpression = `
+  (async () => {
+    const profileId = 'byok-packaged-diag-' + Date.now().toString(36);
+    const secret = 'packaged-win-dpapi-diagnostic-secret';
+    const stages = {};
+    const request = async (name, input, init) => {
+      const controller = new AbortController();
+      const startedAt = Date.now();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+      try {
+        const response = await fetch(input, { ...init, signal: controller.signal });
+        const text = await response.text();
+        stages[name] = { durationMs: Date.now() - startedAt, status: response.status };
+        return { response, text };
+      } catch (error) {
+        stages[name] = {
+          durationMs: Date.now() - startedAt,
+          error: error instanceof Error ? error.message : String(error),
+          errorName: error instanceof Error ? error.name : null,
+        };
+        return { response: null, text: '' };
+      } finally {
+        clearTimeout(timeout);
+      }
+    };
+
+    await request('initial-list', '/api/byok/profiles');
+    const created = await request('create', '/api/byok/profiles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: profileId,
+        label: 'Packaged Windows DPAPI diagnostic',
+        protocol: 'openai',
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-5.4',
+        apiKey: secret,
+      }),
+    });
+    const listed = await request('list', '/api/byok/profiles');
+    const deleted = await request(
+      'delete',
+      '/api/byok/profiles/' + encodeURIComponent(profileId),
+      { method: 'DELETE' },
+    );
+    const final = await request('final-list', '/api/byok/profiles');
+    let listedPayload = null;
+    let finalPayload = null;
+    try { listedPayload = JSON.parse(listed.text); } catch {}
+    try { finalPayload = JSON.parse(final.text); } catch {}
+    const profiles = Array.isArray(listedPayload?.profiles) ? listedPayload.profiles : [];
+    const finalProfiles = Array.isArray(finalPayload?.profiles) ? finalPayload.profiles : [];
+    return {
+      configured: profiles.some((profile) => profile?.id === profileId && profile.configured === true),
+      profileRemoved: !finalProfiles.some((profile) => profile?.id === profileId),
+      responseLeakedSecret:
+        created.text.includes(secret)
+        || listed.text.includes(secret)
+        || deleted.text.includes(secret)
+        || final.text.includes(secret),
+      stages,
+    };
+  })()
+`;
 
 function makeConfig(root: string, platform: ToolPackPlatform, namespace: string, appVersion: string): ToolPackConfig {
   return {
@@ -465,4 +538,57 @@ describe("tools-pack launcher payload archives", () => {
       throw error;
     }
   }, 55_000);
+
+  it.skipIf(process.platform !== "win32")("temporarily diagnoses DPAPI through a non-publishing packaged runtime", async () => {
+    const root = await mkdtemp(join(tmpdir(), "od-tools-pack-win-dpapi-diagnostic-"));
+    const config = resolveToolPackConfig("win", {
+      appVersion: "0.0.0-diagnostic.1",
+      cacheDir: join(root, "cache"),
+      dir: root,
+      namespace: "dpd",
+      removeData: true,
+      removeLogs: true,
+      removeSidecars: true,
+      to: "dir",
+    });
+    try {
+      console.info("[windows-dpapi-packaged-diagnostic] build:start");
+      await packWin(config);
+      console.info("[windows-dpapi-packaged-diagnostic] build:success");
+      await startPackedWinApp(config);
+      const inspect = await inspectPackedWinApp(config, {
+        expr: packagedWindowsDpapiDiagnosticExpression,
+      });
+      console.info(
+        `[windows-dpapi-packaged-diagnostic] result=${JSON.stringify(inspect.eval)}`,
+      );
+      expect(inspect.eval).toMatchObject({
+        ok: true,
+        value: {
+          configured: true,
+          profileRemoved: true,
+          responseLeakedSecret: false,
+          stages: {
+            "initial-list": { status: 200 },
+            create: { status: 201 },
+            list: { status: 200 },
+            delete: { status: 204 },
+            "final-list": { status: 200 },
+          },
+        },
+      });
+    } catch (error) {
+      const logs = await readPackedWinLogs(config).catch(() => null);
+      if (logs) {
+        console.error(
+          `[windows-dpapi-packaged-diagnostic] logs=${JSON.stringify(logs)}`,
+        );
+      }
+      throw error;
+    } finally {
+      await stopPackedWinApp(config).catch(() => undefined);
+      await cleanupPackedWinNamespace(config).catch(() => undefined);
+      await rm(root, { force: true, recursive: true });
+    }
+  }, 14 * 60_000);
 });
