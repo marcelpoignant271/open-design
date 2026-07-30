@@ -570,6 +570,17 @@ describe("tools-pack launcher payload archives", () => {
       console.info("[windows-dpapi-packaged-diagnostic] build:start");
       await packWin(config);
       console.info("[windows-dpapi-packaged-diagnostic] build:success");
+      const appConfigPath = join(
+        config.roots.runtime.namespaceRoot,
+        "data",
+        "app-config.json",
+      );
+      await mkdir(dirname(appConfigPath), { recursive: true });
+      await writeFile(
+        appConfigPath,
+        `${JSON.stringify({ onboardingCompleted: true }, null, 2)}\n`,
+        "utf8",
+      );
       await startPackedWinApp(config);
       let ready = false;
       for (let attempt = 0; attempt < 30; attempt += 1) {
